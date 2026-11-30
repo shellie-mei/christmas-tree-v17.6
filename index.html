@@ -234,10 +234,22 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
             if (!SHARED.enabled) return;
             try {
                 const list = await fetchCloudPhotoList();
-                if (list.length > 0) { photoMeshGroup.clear(); particleSystem = particleSystem.filter(p => p.type !== 'PHOTO'); }
+                const names = new Set(list.map(o => o.name));
+                if (names.size > 0) removePhotosById(p => p.photoId === 'default');
+                removePhotosById(p => p.photoId && String(p.photoId).indexOf('cloud:') === 0 && !names.has(String(p.photoId).slice(6)));
                 list.forEach(o => addCloudPhoto(o.name));
                 if (!silent) sharedToast('已同步共享相册：' + cloudPhotoNames.size + ' 张');
             } catch (e) { console.warn('cloud sync failed', e); if (!silent) sharedToast('共享相册同步失败，稍后自动重试'); }
+        }
+        function removePhotosById(match){
+            const doomed = particleSystem.filter(p => p.type === 'PHOTO' && match(p));
+            if (!doomed.length) return;
+            doomed.forEach(p => {
+                photoMeshGroup.remove(p.mesh);
+                if (p.texture) p.texture.dispose();
+                if (String(p.photoId).indexOf('cloud:') === 0) cloudPhotoNames.delete(String(p.photoId).slice(6));
+            });
+            particleSystem = particleSystem.filter(p => !(p.type === 'PHOTO' && match(p)));
         }
         function sharedToast(msg){
             let t = document.getElementById('shared-toast');
@@ -522,7 +534,7 @@ window.addEventListener('keydown', (e) => {
                     const t=new THREE.Texture(img); t.colorSpace=THREE.SRGBColorSpace; t.needsUpdate=true; addPhotoToScene(t,id,img);
                 }
             };
-            img.onerror=()=>console.warn('photo decode failed',id);
+            img.onerror=()=>{console.warn('photo decode failed',id); if(id&&String(id).indexOf('cloud:')===0) cloudPhotoNames.delete(String(id).slice(6));};
             img.src=b;
         }
         function addPhotoToScene(t,id,imgObj){
