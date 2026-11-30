@@ -205,14 +205,14 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
             particles: { count: 1500, dustCount: 2500, treeHeight: 24, treeRadius: 8 },
             snow: { count: 1500, range: 70, speed: 3.5, sizeBase: 0.12, sizeVar: 0.1 }, 
             camera: { z: 50 },
-            interaction: { rotationSpeed: 1.4, grabRadius: 0.25 }
+            interaction: { rotationSpeed: 1.4, grabRadius: 0.35 }
         };
 
         const STATE = { mode: 'TREE', focusTarget: null, focusType: 0, hand: { detected: false, x: 0, y: 0 }, rotation: { x: 0, y: 0 }, uiVisible: true, cameraVisible: true };
         let manualRotateState = { x: 0, y: 0 };
 
         // ================= 共享相册（Supabase Storage） =================
-        const SHARED = { enabled: true, url: 'https://zaxwcptpdlldiynjvdga.supabase.co', key: 'sb_publishable_KRCeN9J7YVdyEqZ1hOy1vA_8esifaY9', bucket: 'photos', pollMs: 25000, maxSide: 1024, jpegQuality: 0.82 };
+        const SHARED = { enabled: true, url: 'https://zaxwcptpdlldiynjvdga.supabase.co', key: 'sb_publishable_KRCeN9J7YVdyEqZ1hOy1vA_8esifaY9', bucket: 'photos', musicBucket: 'music', maxMusicMB: 12, pollMs: 25000, maxSide: 1024, jpegQuality: 0.82 };
         const cloudPhotoNames = new Set();
         function cloudPhotoURL(name){ return `${SHARED.url}/storage/v1/object/public/${SHARED.bucket}/${encodeURIComponent(name)}`; }
         async function fetchCloudPhotoList(){
@@ -292,6 +292,60 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
             addCloudPhoto(name);
             sharedToast('已上传到共享相册，朋友的页面稍后会自动同步');
         }
+        let cloudMusicName = null;
+        function cloudMusicURL(name){ return `${SHARED.url}/storage/v1/object/public/${SHARED.musicBucket}/${encodeURIComponent(name)}`; }
+        async function fetchCloudMusicList(){
+            const r = await fetch(`${SHARED.url}/storage/v1/object/list/${SHARED.musicBucket}`, {
+                method: 'POST',
+                headers: { 'Authorization': 'Bearer ' + SHARED.key, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ limit: 5, offset: 0, prefix: '', sortBy: { column: 'created_at', order: 'desc' } })
+            });
+            if (!r.ok) throw new Error('music list ' + r.status);
+            const arr = await r.json();
+            return (Array.isArray(arr) ? arr : []).filter(o => o && o.name && /\.mp3$/i.test(o.name));
+        }
+        async function syncCloudMusic(){
+            if (!SHARED.enabled) return;
+            try {
+                const tracks = await fetchCloudMusicList();
+                if (!tracks.length) return;
+                const newest = tracks[0].name;
+                if (cloudMusicName !== newest) {
+                    cloudMusicName = newest;
+                    bgmAudio.src = cloudMusicURL(newest);
+                    updatePlayBtnUI(false);
+                    document.body.addEventListener('click', () => { if (!isMusicPlaying) toggleMusicPlay(); }, { once: true });
+                }
+            } catch (e) { console.warn('music sync failed', e); }
+        }
+        async function uploadCloudMusic(blob){
+            if (blob.size > SHARED.maxMusicMB * 1024 * 1024) throw new Error('音乐文件超过 ' + SHARED.maxMusicMB + 'MB，无法共享');
+            const name = Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.mp3';
+            const r = await fetch(`${SHARED.url}/storage/v1/object/${SHARED.musicBucket}/${name}`, {
+                method: 'POST',
+                headers: { 'Authorization': 'Bearer ' + SHARED.key, 'Content-Type': 'audio/mpeg' },
+                body: blob
+            });
+            if (!r.ok) {
+                let msg = '音乐上传失败 (HTTP ' + r.status + ')';
+                try { const j = await r.json(); if (j && j.message) msg = '音乐上传失败：' + j.message; } catch (_) {}
+                throw new Error(msg);
+            }
+            cloudMusicName = name;
+            bgmAudio.src = cloudMusicURL(name);
+            bgmAudio.play().then(() => { isMusicPlaying = true; updatePlayBtnUI(true); sharedToast('音乐已共享，朋友的页面稍后自动接上'); }).catch(() => { updatePlayBtnUI(false); sharedToast('音乐已共享（点 ⏯ 开始播放）'); });
+        }
+        async function migrateLocalMusicIfEmpty(){
+            if (!SHARED.enabled) return;
+            try {
+                const tracks = await fetchCloudMusicList();
+                if (tracks.length) return;
+                const local = await loadMusicFromDB();
+                if (local && local.size && local.size > 0) {
+                    try { await uploadCloudMusic(local); } catch (e) { console.warn('local music migrate failed', e); }
+                }
+            } catch (e) { console.warn('music migrate skipped', e); }
+        }
         const FONT_STYLES = { 'style1': { font: "'Ma Shan Zheng', cursive", spacing: "4px", shadow: "2px 2px 8px rgba(180,50,50,0.8)", transform: "none" }, 'style2': { font: "'Cinzel', serif", spacing: "6px", shadow: "0 0 20px rgba(255,215,0,0.5)", transform: "none" }, 'style3': { font: "'Great Vibes', cursive", spacing: "1px", shadow: "0 0 15px rgba(255,200,255,0.7)", transform: "none" }, 'style4': { font: "'Monoton', cursive", spacing: "1px", shadow: "0 0 10px #fff", transform: "none" }, 'style5': { font: "'Abril Fatface', cursive", spacing: "0px", shadow: "0 5px 15px rgba(0,0,0,0.8)", transform: "none" } };
 
         let db;
@@ -324,17 +378,22 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
                 
                 if (SHARED.enabled) {
                     await syncCloudPhotos(true);
-                    setInterval(() => syncCloudPhotos(true), SHARED.pollMs);
-                    window.addEventListener('online', () => syncCloudPhotos(true));
+                    setInterval(() => { syncCloudPhotos(true); syncCloudMusic(); }, SHARED.pollMs);
+                    window.addEventListener('online', () => { syncCloudPhotos(true); syncCloudMusic(); });
                     const mgrBtn = document.querySelector('.bottom-left-panel [onclick="openDeleteManager()"]');
                     if (mgrBtn) mgrBtn.style.display = 'none';
                 } else {
                 const ps=await loadPhotosFromDB();
                 if(ps?.length>0){ photoMeshGroup.clear(); particleSystem=particleSystem.filter(p=>p.type!=='PHOTO'); ps.forEach(i=>createPhotoTexture(i.data, i.id)); }
                 }
-                
-                const ms=await loadMusicFromDB(); 
-                if(ms){ bgmAudio.src=URL.createObjectURL(ms); if(EXPORTED_DATA) { document.body.addEventListener('click', () => { if(!isMusicPlaying) toggleMusicPlay(); }, { once: true }); } updatePlayBtnUI(false); } 
+
+                if (SHARED.enabled) {
+                    await migrateLocalMusicIfEmpty();
+                    await syncCloudMusic();
+                } else {
+                const ms=await loadMusicFromDB();
+                if(ms){ bgmAudio.src=URL.createObjectURL(ms); if(EXPORTED_DATA) { document.body.addEventListener('click', () => { if(!isMusicPlaying) toggleMusicPlay(); }, { once: true }); } updatePlayBtnUI(false); }
+                }
             } catch(e){console.warn(e);}
             
             initMediaPipe(); 
@@ -375,23 +434,25 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
             refreshHint();
         }
 
-        window.triggerPhotoGrab=()=> { 
-            let cp=null,md=Infinity; 
-            STATE.focusType=Math.floor(Math.random()*4); 
-            particleSystem.filter(p=>p.type==='PHOTO').forEach(p=>{ 
-                p.mesh.updateMatrixWorld(); 
-                const pos=new THREE.Vector3(); 
-                p.mesh.getWorldPosition(pos); 
-                const sp=pos.project(camera); 
-                const d=Math.hypot(sp.x,sp.y); 
-                if(sp.z<1 && d<CONFIG.interaction.grabRadius){
-                    if(d<md){md=d;cp=p.mesh;}
-                } 
-            }); 
-            
-            if(cp){
-                setMode('FOCUS'); 
-                STATE.focusTarget=cp; 
+        window.triggerPhotoGrab=()=> {
+            let cp=null,md=Infinity,any=null,ad=Infinity;
+            STATE.focusType=Math.floor(Math.random()*4);
+            particleSystem.filter(p=>p.type==='PHOTO').forEach(p=>{
+                p.mesh.updateMatrixWorld();
+                const pos=new THREE.Vector3();
+                p.mesh.getWorldPosition(pos);
+                const sp=pos.project(camera);
+                const d=Math.hypot(sp.x,sp.y);
+                if(sp.z<1){
+                    if(d<ad){ad=d;any=p.mesh;}
+                    if(d<CONFIG.interaction.grabRadius && d<md){md=d;cp=p.mesh;}
+                }
+            });
+
+            const target=cp||any;
+            if(target){
+                setMode('FOCUS');
+                STATE.focusTarget=target;
             } else {
                 setMode('SCATTER');
             }
@@ -638,12 +699,12 @@ window.addEventListener('keydown', (e) => {
         });
         function renderWebcamPreview(){const c=document.getElementById('webcam-canvas'),x=c.getContext('2d',{willReadFrequently:true});function d(){if(videoElement.readyState>=2)x.drawImage(videoElement,0,0,c.width,c.height);requestAnimationFrame(d)}d()}
         let lvt=-1,lastDetect=0;async function predictWebcam(){if(videoElement&&handLandmarker&&videoElement.readyState>=2&&videoElement.currentTime!==lvt){const now=performance.now();if(now-lastDetect>=(IS_MOBILE?70:33)){lastDetect=now;lvt=videoElement.currentTime;try{const r=handLandmarker.detectForVideo(videoElement,now);processGestures(r);refreshHint();document.getElementById('cam-status').classList.toggle('active',r.landmarks.length>0);}catch(e){console.warn(e);}}}requestAnimationFrame(predictWebcam);}
-        function processGestures(r){if(r.landmarks&&r.landmarks.length>0){STATE.hand.detected=true;const lm=r.landmarks[0];STATE.hand.x=(lm[9].x-0.5)*2;STATE.hand.y=(lm[9].y-0.5)*2;const thumb=lm[4],index=lm[8],wrist=lm[0],middle=lm[12];const pd=Math.hypot(thumb.x-index.x,thumb.y-index.y);const od=Math.hypot(middle.x-wrist.x,middle.y-wrist.y);if(STATE.mode==='FOCUS'){if(pd>0.1)setMode('SCATTER');return;}if(pd<0.05&&STATE.mode!=='FOCUS')triggerPhotoGrab();else if(od>0.4)setMode('SCATTER');else if(od<0.2)setMode('TREE');}else STATE.hand.detected=false;}
+        function processGestures(r){if(r.landmarks&&r.landmarks.length>0){STATE.hand.detected=true;const lm=r.landmarks[0];STATE.hand.x=(lm[9].x-0.5)*2;STATE.hand.y=(lm[9].y-0.5)*2;const thumb=lm[4],index=lm[8],wrist=lm[0],middle=lm[12];const pd=Math.hypot(thumb.x-index.x,thumb.y-index.y);const od=Math.hypot(middle.x-wrist.x,middle.y-wrist.y);if(STATE.mode==='FOCUS'){if(pd>0.16)setMode('SCATTER');return;}if(pd<0.06&&od>0.22)triggerPhotoGrab();else if(od>0.4)setMode('SCATTER');else if(od<0.2)setMode('TREE');}else STATE.hand.detected=false;}
 
         window.setupEvents=()=>{
             window.addEventListener('resize',()=>{camera.aspect=window.innerWidth/window.innerHeight;camera.updateProjectionMatrix();renderer.setSize(window.innerWidth,window.innerHeight);composer.setSize(window.innerWidth,window.innerHeight)});
             document.getElementById('file-input').addEventListener('change',e=>{Array.from(e.target.files).forEach(f=>{if(SHARED.enabled){uploadCloudPhoto(f).catch(err=>{console.warn(err);sharedToast(err&&err.message?err.message:'上传失败，请重试');});return;}const r=new FileReader();r.onload=ev=>{const i=new Image();i.src=ev.target.result;i.onload=()=>{const id=savePhotoToDB(ev.target.result);createPhotoTexture(ev.target.result,id)}};r.readAsDataURL(f)});e.target.value='';});
-            document.getElementById('music-input').addEventListener('change',e=>{const f=e.target.files[0];if(f){saveMusicToDB(f);bgmAudio.src=URL.createObjectURL(f);bgmAudio.play().then(()=>{isMusicPlaying=true;updatePlayBtnUI(true)}).catch(console.error)}});
+            document.getElementById('music-input').addEventListener('change',e=>{const f=e.target.files[0];if(f){if(SHARED.enabled){uploadCloudMusic(f).catch(err=>{console.warn(err);sharedToast(err&&err.message?err.message:'音乐上传失败，请重试');});return;}saveMusicToDB(f);bgmAudio.src=URL.createObjectURL(f);bgmAudio.play().then(()=>{isMusicPlaying=true;updatePlayBtnUI(true)}).catch(console.error)}});
             
             // 键盘交互
 window.addEventListener('keydown', (e) => {
