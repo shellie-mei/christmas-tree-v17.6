@@ -1,9 +1,17 @@
 # Christmas Tree v17.6 🎄
 
-单文件 HTML 圣诞树（Three.js 已内联，无任何外部依赖，打开即用）。
+单文件 HTML 圣诞树（Three.js / MediaPipe 通过 CDN 加载，页面逻辑全部内联）。
 
 **在线预览（GitHub Pages）：<https://shellie-mei.github.io/christmas-tree-v17.6/>**
 
 本地使用：直接用浏览器打开 `index.html` 即可。
 
-源自社区流传的 christmas-tree-v17.6，源码参考 [Hwescon/christmas-tree-v17.6](https://github.com/Hwescon/christmas-tree-v17.6)。
+## 共享相册
+
+打开页面即可看到所有人上传的照片，点「+ 上传照片」会把照片（自动压缩到 1024px JPEG，约 200-400KB）传到云端相册，所有打开页面的人会在 **25 秒内自动同步**看到，无需登录。
+
+- 存储：Supabase Storage（免费额度 1GB，约可存数千张）
+- 权限：匿名只读 + 只能上传图片后缀（单张 ≤ 1.5MB），不能删除他人照片；删除需在 Supabase 控制台操作
+- 上传体验建议：总量控制在几十张内最流畅（每张照片是一块 3D 贴图，多了占显存）
+
+源自社区流传的 christmas-tree-v17.6，源码参考 [Hwescon/christmas-tree-v17.6](https://github.com/Hwescon/christmas-tree-v17.6)。共享相册功能由 Claude Code 添加。

@@ -210,6 +210,76 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
 
         const STATE = { mode: 'TREE', focusTarget: null, focusType: 0, hand: { detected: false, x: 0, y: 0 }, rotation: { x: 0, y: 0 }, uiVisible: true, cameraVisible: true };
         let manualRotateState = { x: 0, y: 0 };
+
+        // ================= 共享相册（Supabase Storage） =================
+        const SHARED = { enabled: true, url: 'https://zaxwcptpdlldiynjvdga.supabase.co', key: 'sb_publishable_KRCeN9J7YVdyEqZ1hOy1vA_8esifaY9', bucket: 'photos', pollMs: 25000, maxSide: 1024, jpegQuality: 0.82 };
+        const cloudPhotoNames = new Set();
+        function cloudPhotoURL(name){ return `${SHARED.url}/storage/v1/object/public/${SHARED.bucket}/${encodeURIComponent(name)}`; }
+        async function fetchCloudPhotoList(){
+            const r = await fetch(`${SHARED.url}/storage/v1/object/list/${SHARED.bucket}`, {
+                method: 'POST',
+                headers: { 'Authorization': 'Bearer ' + SHARED.key, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ limit: 1000, offset: 0, prefix: '', sortBy: { column: 'created_at', order: 'asc' } })
+            });
+            if (!r.ok) throw new Error('list ' + r.status);
+            const arr = await r.json();
+            return (Array.isArray(arr) ? arr : []).filter(o => o && o.name && /\.(jpe?g|png|webp)$/i.test(o.name));
+        }
+        function addCloudPhoto(name){
+            if (cloudPhotoNames.has(name)) return;
+            cloudPhotoNames.add(name);
+            createPhotoTexture(cloudPhotoURL(name), 'cloud:' + name);
+        }
+        async function syncCloudPhotos(silent){
+            if (!SHARED.enabled) return;
+            try {
+                const list = await fetchCloudPhotoList();
+                if (list.length > 0) { photoMeshGroup.clear(); particleSystem = particleSystem.filter(p => p.type !== 'PHOTO'); }
+                list.forEach(o => addCloudPhoto(o.name));
+                if (!silent) sharedToast('已同步共享相册：' + cloudPhotoNames.size + ' 张');
+            } catch (e) { console.warn('cloud sync failed', e); if (!silent) sharedToast('共享相册同步失败，稍后自动重试'); }
+        }
+        function sharedToast(msg){
+            let t = document.getElementById('shared-toast');
+            if (!t) { t = document.createElement('div'); t.id = 'shared-toast'; t.style.cssText = 'position:fixed;bottom:60px;left:50%;transform:translateX(-50%);background:rgba(20,20,28,.85);color:#d4af37;padding:8px 18px;border-radius:20px;font-size:13px;z-index:999;pointer-events:none;transition:opacity .4s;border:1px solid rgba(212,175,55,.3);opacity:0;'; document.body.appendChild(t); }
+            t.textContent = msg; t.style.opacity = 1;
+            clearTimeout(t._h); t._h = setTimeout(() => { t.style.opacity = 0; }, 2600);
+        }
+        function compressForCloud(file){
+            return new Promise((resolve, reject) => {
+                const url = URL.createObjectURL(file);
+                const img = new Image();
+                img.onload = () => {
+                    try {
+                        const k = Math.min(1, SHARED.maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+                        const w = Math.max(2, Math.round((img.naturalWidth || 1) * k)), h = Math.max(2, Math.round((img.naturalHeight || 1) * k));
+                        const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+                        const cx = cv.getContext('2d');
+                        cx.fillStyle = '#000'; cx.fillRect(0, 0, w, h);
+                        cx.drawImage(img, 0, 0, w, h);
+                        cv.toBlob(b => { URL.revokeObjectURL(url); b ? resolve(b) : reject(new Error('压缩失败')); }, 'image/jpeg', SHARED.jpegQuality);
+                    } catch (e) { URL.revokeObjectURL(url); reject(e); }
+                };
+                img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('图片解码失败')); };
+                img.src = url;
+            });
+        }
+        async function uploadCloudPhoto(file){
+            const blob = await compressForCloud(file);
+            const name = Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.jpg';
+            const r = await fetch(`${SHARED.url}/storage/v1/object/${SHARED.bucket}/${name}`, {
+                method: 'POST',
+                headers: { 'Authorization': 'Bearer ' + SHARED.key, 'Content-Type': 'image/jpeg' },
+                body: blob
+            });
+            if (!r.ok) {
+                let msg = '上传失败 (HTTP ' + r.status + ')';
+                try { const j = await r.json(); if (j && j.message) msg = '上传失败：' + j.message; } catch (_) {}
+                throw new Error(msg);
+            }
+            addCloudPhoto(name);
+            sharedToast('已上传到共享相册，朋友的页面稍后会自动同步');
+        }
         const FONT_STYLES = { 'style1': { font: "'Ma Shan Zheng', cursive", spacing: "4px", shadow: "2px 2px 8px rgba(180,50,50,0.8)", transform: "none" }, 'style2': { font: "'Cinzel', serif", spacing: "6px", shadow: "0 0 20px rgba(255,215,0,0.5)", transform: "none" }, 'style3': { font: "'Great Vibes', cursive", spacing: "1px", shadow: "0 0 15px rgba(255,200,255,0.7)", transform: "none" }, 'style4': { font: "'Monoton', cursive", spacing: "1px", shadow: "0 0 10px #fff", transform: "none" }, 'style5': { font: "'Abril Fatface', cursive", spacing: "0px", shadow: "0 5px 15px rgba(0,0,0,0.8)", transform: "none" } };
 
         let db;
@@ -240,8 +310,16 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
                 await initDB();
                 if(!EXPORTED_DATA) loadTextConfig();
                 
-                const ps=await loadPhotosFromDB(); 
-                if(ps?.length>0){ photoMeshGroup.clear(); particleSystem=particleSystem.filter(p=>p.type!=='PHOTO'); ps.forEach(i=>createPhotoTexture(i.data, i.id)); } 
+                if (SHARED.enabled) {
+                    await syncCloudPhotos(true);
+                    setInterval(() => syncCloudPhotos(true), SHARED.pollMs);
+                    window.addEventListener('online', () => syncCloudPhotos(true));
+                    const mgrBtn = document.querySelector('.bottom-left-panel [onclick="openDeleteManager()"]');
+                    if (mgrBtn) mgrBtn.style.display = 'none';
+                } else {
+                const ps=await loadPhotosFromDB();
+                if(ps?.length>0){ photoMeshGroup.clear(); particleSystem=particleSystem.filter(p=>p.type!=='PHOTO'); ps.forEach(i=>createPhotoTexture(i.data, i.id)); }
+                }
                 
                 const ms=await loadMusicFromDB(); 
                 if(ms){ bgmAudio.src=URL.createObjectURL(ms); if(EXPORTED_DATA) { document.body.addEventListener('click', () => { if(!isMusicPlaying) toggleMusicPlay(); }, { once: true }); } updatePlayBtnUI(false); } 
@@ -274,7 +352,8 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
             const modeName = STATE.mode === 'TREE' ? '聚合 (圣诞树)' : (STATE.mode === 'SCATTER' ? '散开 (星云)' : '抓取照片');
             const tip = (typeof IS_MOBILE !== 'undefined' && IS_MOBILE) ? ' · 拖动旋转 / 双指缩放' : '';
             const cam = (typeof camHint === 'function') ? camHint() : '';
-            const text = '状态: ' + modeName + tip + cam;
+            const shared = (typeof SHARED !== 'undefined' && SHARED.enabled) ? (' · 共享相册 ' + cloudPhotoNames.size + ' 张') : '';
+            const text = '状态: ' + modeName + shared + tip + cam;
             if (hint.innerText !== text) hint.innerText = text;
         }
 
@@ -415,6 +494,7 @@ window.addEventListener('keydown', (e) => {
         function createDefaultPhotos(){const c=document.createElement('canvas');c.width=512;c.height=512;const x=c.getContext('2d');x.fillStyle='#050505';x.fillRect(0,0,512,512);x.strokeStyle='#eebb66';x.lineWidth=15;x.strokeRect(20,20,472,472);x.font='500 60px Times New Roman';x.fillStyle='#eebb66';x.textAlign='center';x.fillText("JOYEUX",256,230);x.fillText("NOEL",256,300);createPhotoTexture(c.toDataURL(),'default');}
         function createPhotoTexture(b,id){
             const img=new Image();
+            img.crossOrigin='anonymous';
             img.decoding='async';
             img.onload=()=>{
                 try{
@@ -550,7 +630,7 @@ window.addEventListener('keydown', (e) => {
 
         window.setupEvents=()=>{
             window.addEventListener('resize',()=>{camera.aspect=window.innerWidth/window.innerHeight;camera.updateProjectionMatrix();renderer.setSize(window.innerWidth,window.innerHeight);composer.setSize(window.innerWidth,window.innerHeight)});
-            document.getElementById('file-input').addEventListener('change',e=>{Array.from(e.target.files).forEach(f=>{const r=new FileReader();r.onload=ev=>{const i=new Image();i.src=ev.target.result;i.onload=()=>{const id=savePhotoToDB(ev.target.result);createPhotoTexture(ev.target.result,id)}};r.readAsDataURL(f)})});
+            document.getElementById('file-input').addEventListener('change',e=>{Array.from(e.target.files).forEach(f=>{if(SHARED.enabled){uploadCloudPhoto(f).catch(err=>{console.warn(err);sharedToast(err&&err.message?err.message:'上传失败，请重试');});return;}const r=new FileReader();r.onload=ev=>{const i=new Image();i.src=ev.target.result;i.onload=()=>{const id=savePhotoToDB(ev.target.result);createPhotoTexture(ev.target.result,id)}};r.readAsDataURL(f)});e.target.value='';});
             document.getElementById('music-input').addEventListener('change',e=>{const f=e.target.files[0];if(f){saveMusicToDB(f);bgmAudio.src=URL.createObjectURL(f);bgmAudio.play().then(()=>{isMusicPlaying=true;updatePlayBtnUI(true)}).catch(console.error)}});
             
             // 键盘交互
